@@ -12,24 +12,24 @@ usage() {
 Usage: build.sh [OPTIONS]
 
 Options:
-  -m, --mode MODES   Comma-separated list: standard,slim,dll,all (default: standard)
+  -m, --mode MODES   Comma-separated list: standard,slim,lite,dll,all (default: standard)
   -r, --rid RID      .NET runtime identifier (default: win-x64)
   --docker           Build inside Docker (no local .NET SDK needed)
   -o, --output DIR   Output directory (default: dist)
   -h, --help         Show this help
 
 Modes:
-  standard   Self-contained exe; patches CLM + AMSI in memory (default)
+  standard   Self-contained exe; patches CLM + AMSI + ETW in memory (default)
   slim       Self-contained exe; no patches, just the runspace escape
   lite       Framework-dependent exe; patches, needs .NET 10 + PS 7.6 on target
-  dll        Framework-dependent class library; call loader.MainClass.go()
+  dll        Framework-dependent class library; call ConfigHost.Program.Run()
   all        Build all four
 
 Examples:
   ./build.sh                            # standard exe, local SDK
   ./build.sh --docker                   # standard exe via Docker
   ./build.sh --docker -m all            # all variants via Docker
-  ./build.sh -m lite -r win-arm64       # lite ARM64, local SDK
+  ./build.sh -m slim -r win-arm64       # slim ARM64, local SDK
   ./build.sh --docker -m slim,standard  # two variants via Docker
 USAGE
 }
@@ -49,25 +49,46 @@ done
 
 build_local() {
     local mode=$1
+    local tmp
+    tmp=$(mktemp -d)
+    trap "rm -rf '$tmp'" RETURN
     case $mode in
         standard)
-            echo "[*] Building standard (patches + runspace)..."
-            dotnet publish "$PROJ" -c Release -r "$RID" -o "$OUTDIR"
+            if [[ $RID != *x64* ]]; then
+                echo "error: standard requires x64 (patches are x86-64 machine code)" >&2
+                exit 1
+            fi
+            echo "Building standard (patches + runspace)..."
+            dotnet publish "$PROJ" -c Release -r "$RID" -o "$tmp"
+            mkdir -p "$OUTDIR"
+            cp "$tmp"/ConfigHost.exe "$OUTDIR/"
             ;;
         slim)
-            echo "[*] Building slim (runspace only, no patches)..."
-            dotnet publish "$PROJ" -c Release -r "$RID" -o "$OUTDIR" \
-                -p:DefineConstants=SLIM -p:AssemblyName=bypass-clm-slim
+            echo "Building slim (runspace only, no patches)..."
+            dotnet publish "$PROJ" -c Release -r "$RID" -o "$tmp" \
+                -p:DefineConstants=SLIM -p:AssemblyName=ConfigHost-slim
+            mkdir -p "$OUTDIR"
+            cp "$tmp"/ConfigHost-slim.exe "$OUTDIR/"
             ;;
         lite)
-            echo "[*] Building lite (framework-dependent exe, needs .NET 10 + PS 7.6)..."
-            dotnet publish "$PROJ" -c Release -r "$RID" --self-contained false -o "$OUTDIR" \
-                -p:PublishSingleFile=false -p:AssemblyName=bypass-clm-lite
+            if [[ $RID != *x64* ]]; then
+                echo "error: lite requires x64 (patches are x86-64 machine code)" >&2
+                exit 1
+            fi
+            echo "Building lite (framework-dependent exe, needs .NET 10 + PS 7.6)..."
+            dotnet publish "$PROJ" -c Release -r "$RID" --self-contained false -o "$tmp" \
+                -p:PublishSingleFile=false -p:AssemblyName=ConfigHost-lite
+            mkdir -p "$OUTDIR"
+            cp "$tmp"/ConfigHost-lite.exe "$tmp"/ConfigHost-lite.dll \
+               "$tmp"/ConfigHost-lite.deps.json \
+               "$tmp"/ConfigHost-lite.runtimeconfig.json "$OUTDIR/"
             ;;
         dll)
-            echo "[*] Building dll (framework-dependent class library)..."
-            dotnet build "$PROJ" -c Release -o "$OUTDIR" \
+            echo "Building dll (framework-dependent class library)..."
+            dotnet build "$PROJ" -c Release -o "$tmp" \
                 -p:DefineConstants=DLL -p:OutputType=Library
+            mkdir -p "$OUTDIR"
+            cp "$tmp"/ConfigHost.dll "$OUTDIR/"
             ;;
         *)
             echo "error: unknown mode: $mode" >&2; exit 1
@@ -76,7 +97,7 @@ build_local() {
 }
 
 if $DOCKER; then
-    echo "[*] Building via Docker: modes=$MODES rid=$RID"
+    echo "Building via Docker: modes=$MODES rid=$RID"
     docker build \
         --build-arg "RID=$RID" \
         --build-arg "MODES=$MODES" \
@@ -90,4 +111,4 @@ fi
 
 echo ""
 echo "Output in $OUTDIR/:"
-ls -lh "$OUTDIR"/bypass-clm* 2>/dev/null || echo "  (no matching files)"
+ls -lh "$OUTDIR"/ConfigHost* 2>/dev/null || echo "  (no matching files)"

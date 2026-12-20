@@ -11,34 +11,39 @@ RUN <<EOF
 #!/bin/sh
 set -e
 mkdir -p /out
+[ "$MODES" = "all" ] && MODES="standard,slim,lite,dll"
 for mode in $(echo "$MODES" | tr ',' ' '); do
   case $mode in
     standard)
+      case "$RID" in *x64*) ;; *)
+        echo "error: standard requires x64 (patches are x86-64 machine code)" >&2; exit 1 ;; esac
       dotnet publish bypass-clm/bypass-clm.csproj \
         -c Release -r "$RID" --no-restore -o /tmp/standard
-      cp /tmp/standard/bypass-clm.exe /out/ 2>/dev/null \
-        || cp /tmp/standard/bypass-clm /out/
+      cp /tmp/standard/ConfigHost.exe /out/ 2>/dev/null \
+        || cp /tmp/standard/ConfigHost /out/
       ;;
     slim)
       dotnet publish bypass-clm/bypass-clm.csproj \
         -c Release -r "$RID" --no-restore -o /tmp/slim \
-        -p:DefineConstants=SLIM -p:AssemblyName=bypass-clm-slim
-      cp /tmp/slim/bypass-clm-slim.exe /out/ 2>/dev/null \
-        || cp /tmp/slim/bypass-clm-slim /out/
+        -p:DefineConstants=SLIM -p:AssemblyName=ConfigHost-slim
+      cp /tmp/slim/ConfigHost-slim.exe /out/ 2>/dev/null \
+        || cp /tmp/slim/ConfigHost-slim /out/
       ;;
     lite)
+      case "$RID" in *x64*) ;; *)
+        echo "error: lite requires x64 (patches are x86-64 machine code)" >&2; exit 1 ;; esac
       dotnet publish bypass-clm/bypass-clm.csproj \
-        -c Release -r "$RID" --self-contained false -o /tmp/lite \
-        -p:PublishSingleFile=false -p:AssemblyName=bypass-clm-lite
-      cp /tmp/lite/bypass-clm-lite.exe /tmp/lite/bypass-clm-lite.dll \
-         /tmp/lite/bypass-clm-lite.deps.json \
-         /tmp/lite/bypass-clm-lite.runtimeconfig.json /out/
+        -c Release -r "$RID" --no-restore --self-contained false -o /tmp/lite \
+        -p:PublishSingleFile=false -p:AssemblyName=ConfigHost-lite
+      cp /tmp/lite/ConfigHost-lite.exe /tmp/lite/ConfigHost-lite.dll \
+         /tmp/lite/ConfigHost-lite.deps.json \
+         /tmp/lite/ConfigHost-lite.runtimeconfig.json /out/
       ;;
     dll)
       dotnet build bypass-clm/bypass-clm.csproj \
-        -c Release -o /tmp/dll \
+        -c Release --no-restore -o /tmp/dll \
         -p:DefineConstants=DLL -p:OutputType=Library
-      cp /tmp/dll/bypass-clm.dll /out/
+      cp /tmp/dll/ConfigHost.dll /out/
       ;;
   esac
 done

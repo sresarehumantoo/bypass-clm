@@ -17,7 +17,7 @@ or via Docker.
 ./build.sh --docker                     # standard exe via Docker (no SDK needed)
 ./build.sh --docker -m all              # all four variants via Docker
 ./build.sh --docker -m lite,standard    # pick specific variants
-./build.sh -m lite -r win-arm64         # lite ARM64, local SDK
+./build.sh -m slim -r win-arm64         # slim ARM64, local SDK
 ./build.sh -h                           # full usage
 ```
 
@@ -25,15 +25,19 @@ or via Docker.
 
 | Mode | Output | Size | Description |
 |---|---|---|---|
-| `standard` | `ConfigHost.exe` | 123 MB | Self-contained exe; patches CLM + AMSI + ETW in memory |
-| `slim` | `ConfigHost-slim.exe` | 123 MB | Self-contained exe; no patches, just the runspace escape |
-| `lite` | `ConfigHost-lite.exe` + `.dll` + `.deps.json` + `.runtimeconfig.json` | 230 KB | Framework-dependent exe; patches, requires .NET 10 + PS 7.6 on target |
-| `dll` | `ConfigHost.dll` | 8 KB | Framework-dependent class library; call `[ConfigHost.Program]::Run()` from a .NET 10+ host |
+| `standard` | `ConfigHost.exe` | 123 MB | Self-contained exe; patches CLM + AMSI + ETW in memory (x64 only) |
+| `slim` | `ConfigHost-slim.exe` | 123 MB | Self-contained exe; no patches, just the runspace escape (any RID) |
+| `lite` | `ConfigHost-lite.exe` + `.dll` + `.deps.json` + `.runtimeconfig.json` | 230 KB | Framework-dependent exe; patches, requires .NET 10 + PS 7.6 on target (x64 only) |
+| `dll` | `ConfigHost.dll` | 8 KB | Framework-dependent class library; call `[ConfigHost.Program]::Run()` from a .NET 10+ host (any RID) |
 | `all` | all four | | Builds standard + slim + lite + dll |
 
 **standard** and **slim** are self-contained: drop and run, no runtime needed
 on the target. `slim` omits the memory patches (fewer signaturable strings)
 and relies on being in an AppLocker-allowed path instead.
+
+**standard** and **lite** contain x86-64 machine code patches and require an
+x64 RID. **slim** and **dll** have no patches and work with any RID
+(including ARM64).
 
 **lite** has the same patches as `standard` but is framework-dependent: the
 target needs .NET 10 and PowerShell 7.6+ installed. The tradeoff is size
@@ -50,9 +54,14 @@ PowerShell 7.6+ session that already has Full Language).
 
 Patches `GetSystemLockdownPolicy`, `AmsiScanBuffer`, and `EtwEventWrite` in
 memory, opens a Full Language Mode interactive PowerShell 7.6 session, then
-restores the original bytes so the patches are not visible if memory is
-inspected afterward. Also disables ScriptBlock logging. Works from any path
-(no AppLocker bypass needed). Self-contained single-file publish.
+restores the original bytes in a finally block when the session exits (so
+patches are cleaned up even if the runspace fails). Also disables ScriptBlock
+logging, Module Logging, and Transcription logging. Works from any path (no
+AppLocker bypass needed). Self-contained single-file publish.
+
+On systems with WDAC code integrity enforcement, `VirtualProtect` on code
+pages is blocked. The tool detects this at startup and falls back to running
+without patches (the runspace and logging disables still work).
 
 All sensitive strings (DLL names, export names, type names) and patch byte
 arrays are XOR-encoded at compile time and decoded at runtime.
@@ -68,11 +77,15 @@ arrays are XOR-encoded at compile time and decoded at runtime.
 3. Patches `AmsiScanBuffer` to write `AMSI_RESULT_CLEAN` to the result
    pointer and return `S_OK`.
 4. Opens a PowerShell runspace via `InitialSessionState.CreateDefault2()`.
-5. Restores the original bytes of all three patched functions.
+5. Patches remain active for the entire interactive session. A `finally` block
+   restores the original bytes of all three functions when the session exits
+   (or if opening the runspace fails).
 6. Disables ScriptBlock logging by zeroing `_enableScriptBlockLogging` (or
    `enableScriptBlockLogging` on builds where the underscore-prefixed field
    does not exist, such as Win11 25H2 PS 5.1.26100) and setting
-   `scriptBlockLoggingExplicitlyDisabled` to true.
+   `scriptBlockLoggingExplicitlyDisabled` to true. Also disables Module
+   Logging and Transcription logging by zeroing their entries in
+   `cachedGroupPolicySettings`.
 
 **Tested on:** Windows Server 2025 (10.0.26100) with .NET 10.0.15 runtime.
 
@@ -131,7 +144,8 @@ The writable AppLocker bypass paths on a default deployment:
 ## Usage (modern variant)
 
 Copy `ConfigHost.exe` to the target and run it. You get a `PS>` prompt in Full
-Language Mode with AMSI, ETW, and ScriptBlock logging disabled.
+Language Mode with AMSI, ETW, ScriptBlock logging, Module Logging, and
+Transcription logging disabled.
 
 ```
 C:\work> ConfigHost.exe
@@ -147,8 +161,8 @@ PS> exit
   `InitialSessionState.CreateDefault2()` and the modern PowerShell hosting API.
 - Replaced P/Invoke `DllImport` with `NativeLibrary.Load`/`GetExport`.
 - XOR-encoded all sensitive strings and patch byte arrays.
-- Added `EtwEventWrite` patching and ScriptBlock logging disable.
-- Patches are restored after the runspace opens (clean memory on inspection).
+- Added `EtwEventWrite` patching and ScriptBlock/Module/Transcription logging disable.
+- Patches are restored in a finally block on session exit (clean memory on inspection).
 - Changed AMSI patch from returning `E_INVALIDARG` to writing
   `AMSI_RESULT_CLEAN` and returning `S_OK`.
 - Renamed output binaries to `ConfigHost` to avoid obvious naming.
